@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ruztpi Clock
+GenericName=Clock
+Comment=Jam, kalender, dan alarm
+Exec=rclock
+Icon=ruztpi-clock
+Terminal=false
+StartupNotify=false
+Categories=Utility;Clock;
+Keywords=jam;kalender;alarm;clock;calendar;
