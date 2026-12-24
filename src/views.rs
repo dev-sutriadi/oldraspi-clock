@@ -30,6 +30,7 @@ pub enum Cmd {
     Edit,
     Delete,
     Autostart,
+    SetTime,
     Field(Focus),
     Spin(Focus, i32),
     Day(usize),
@@ -147,7 +148,7 @@ fn face(c: &mut Canvas, f: &mut Fonts, at: (f32, f32), radius: f32, now: &Local)
     c.line(at, at, 9.0, BERRY);
 }
 
-pub fn clock(ui: &mut Ui, now: &Local, next: Option<&str>) {
+pub fn clock(ui: &mut Ui, now: &Local, next: Option<&str>, status: &str) {
     ui.tabs(Tab::Clock);
     face(ui.c, ui.f, (190.0, 130.0), 90.0, now);
     let digits = format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second);
@@ -158,7 +159,9 @@ pub fn clock(ui: &mut Ui, now: &Local, next: Option<&str>) {
         Style(14, true),
         HILITE,
     );
-    let (note, color) = if now.date.year < 2025 {
+    let (note, color) = if !status.is_empty() {
+        (ui.f.fit(status, PLAIN, MAIN.0 - 24), BERRY)
+    } else if now.date.year < 2025 {
         (
             "Jam sistem belum disetel (sambungkan jaringan)".to_string(),
             BERRY,
@@ -172,6 +175,7 @@ pub fn clock(ui: &mut Ui, now: &Local, next: Option<&str>) {
     });
     let next = ui.f.fit(&next, PLAIN, MAIN.0 - 24);
     ui.center(Rect::new(0, 308, MAIN.0, 16), &next, PLAIN, DARK);
+    ui.button(Rect::new(290, 36, 78, 24), "Atur waktu", Cmd::SetTime, true);
 }
 
 /// The first of the 42 days of a month sheet: the Monday on or before the 1st.
@@ -183,7 +187,7 @@ pub fn sheet_start(year: i32, month: u32) -> Date {
     d
 }
 
-pub fn calendar(ui: &mut Ui, today: Date, chosen: Date, alarms: &[Alarm]) {
+pub fn calendar(ui: &mut Ui, today: Date, chosen: Date, alarms: &[Alarm], status: &str) {
     ui.tabs(Tab::Calendar);
     ui.button(
         Rect::new(12, 36, 30, 24),
@@ -259,6 +263,13 @@ pub fn calendar(ui: &mut Ui, today: Date, chosen: Date, alarms: &[Alarm]) {
         Cmd::AlarmOn(chosen),
         chosen >= today,
     );
+    ui.button(Rect::new(122, 300, 84, 26), "Atur waktu", Cmd::SetTime, true);
+    if !status.is_empty() {
+        // Over the lower edge of the sheet, where it cannot be missed.
+        ui.c.fill(Rect::new(15, 270, 350, 20), FACE);
+        let status = ui.f.fit(status, PLAIN, 340);
+        ui.center(Rect::new(15, 270, 350, 20), &status, PLAIN, BERRY);
+    }
 }
 
 pub struct AlarmList<'a> {

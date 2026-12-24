@@ -22,6 +22,12 @@ sudo apk add rclock
 - Alarm sekali, pada hari tertentu setiap minggu, atau pada satu tanggal (klik ganda tanggal di kalender).
 - Saat berbunyi: jendela alarm di depan, bunyi bip, tombol **Tunda 5 menit** dan **Matikan**.
 
+## Dari jam di taskbar
+
+`rclock --calendar` membuka halaman kalender, dan menutupnya bila dipanggil lagi. Alarm yang aktif tetap
+berjalan. Tombol **Atur waktu** membuka halaman Tanggal dan Waktu di Ruztpi Control Panel
+(`rcontrol datetime`, mulai rcontrol 0.3.0).
+
 ## Agar alarm berbunyi
 
 - Program harus berjalan. Menutup jendela selagi ada alarm aktif hanya menyembunyikannya;

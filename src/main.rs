@@ -11,6 +11,7 @@ use alarm::{Alarm, MAX_ALARMS, MAX_LABEL};
 use draw::{Fonts, Rect, FACE};
 use sound::Tone;
 use std::os::fd::AsRawFd;
+use std::process::{Child, Command};
 use time::{Date, Local};
 use views::{Cmd, Focus, Form, Tab, Ui, ROWS};
 use x::{Res, Surface, X};
@@ -23,6 +24,11 @@ use x11rb::{
 const RING_SECONDS: i64 = 5 * 60;
 const SNOOZE_SECONDS: i64 = 5 * 60;
 const DOUBLE_CLICK: u32 = 400;
+/// The Control Panel page where date, time and time zone are set (rcontrol 0.3.0 and later).
+const TIME_SETTINGS: [&str; 2] = ["rcontrol", "datetime"];
+/// First word of the message that a second start sends to the running one.
+const ASK_SHOW: u32 = 0;
+const ASK_CALENDAR: u32 = 1;
 
 enum Dialog {
     Edit(Form),
@@ -66,6 +72,8 @@ struct App {
     /// Alarms up to this moment have been handled.
     checked: i64,
     click: (u32, Option<Cmd>),
+    /// The Control Panel started from here, until it ends.
+    settings: Option<Child>,
     running: bool,
 }
 
@@ -108,6 +116,7 @@ impl App {
             // An alarm of the current minute still rings when the program starts.
             checked: now - 60,
             click: (0, None),
+            settings: None,
             running: true,
         })
     }
@@ -121,6 +130,7 @@ impl App {
 
     /// Rings what has become due.
     fn tick(&mut self) -> Res<()> {
+        self.check_settings();
         let now = time::now();
         let today = time::local(now).date;
         if today != self.today {
@@ -249,8 +259,10 @@ impl App {
                 held: w.held,
             };
             match self.tab {
-                Tab::Clock => views::clock(&mut ui, &local, next.as_deref()),
-                Tab::Calendar => views::calendar(&mut ui, local.date, self.chosen, &self.alarms),
+                Tab::Clock => views::clock(&mut ui, &local, next.as_deref(), &self.status),
+                Tab::Calendar => {
+                    views::calendar(&mut ui, local.date, self.chosen, &self.alarms, &self.status)
+                }
                 Tab::Alarms => views::alarms(
                     &mut ui,
                     &views::AlarmList {
@@ -469,7 +481,13 @@ impl App {
 
     fn command(&mut self, cmd: Cmd, double: bool) -> Res<()> {
         match cmd {
-            Cmd::Show(tab) => self.tab = tab,
+            Cmd::Show(tab) => {
+                if tab != self.tab {
+                    self.status.clear();
+                }
+                self.tab = tab;
+            }
+            Cmd::SetTime => self.open_time_settings(),
             Cmd::Month(n) => self.month(n),
             Cmd::Today => self.chosen = self.today,
             Cmd::Pick(d) => {
@@ -528,6 +546,51 @@ impl App {
             Cmd::Dismiss => self.close_ringing()?,
         }
         Ok(())
+    }
+
+    fn open_time_settings(&mut self) {
+        self.status.clear();
+        if self.settings.is_some() {
+            return;
+        }
+        match Command::new(TIME_SETTINGS[0]).arg(TIME_SETTINGS[1]).spawn() {
+            Ok(child) => self.settings = Some(child),
+            Err(_) => self.status = "Control Panel belum terpasang (apk add rcontrol)".into(),
+        }
+    }
+
+    /// Reaps the Control Panel, and says so when it is too old to have the page.
+    fn check_settings(&mut self) {
+        let Some(child) = &mut self.settings else { return };
+        if let Ok(Some(end)) = child.try_wait() {
+            // rcontrol ends with 2 on a page it does not know.
+            if end.code() == Some(2) {
+                self.status = "Control Panel terlalu lama (apk upgrade rcontrol)".into();
+            }
+            self.settings = None;
+        }
+    }
+
+    /// Whether the window is on the screen, as opposed to closed or minimised.
+    fn on_screen(&self) -> Res<bool> {
+        let state = self
+            .x
+            .conn
+            .get_window_attributes(self.main.surface.win)?
+            .reply()?
+            .map_state;
+        Ok(self.visible && state == MapState::VIEWABLE)
+    }
+
+    /// A click on the taskbar clock: opens the calendar, or closes it when it is open.
+    fn toggle_calendar(&mut self) -> Res<()> {
+        if self.tab == Tab::Calendar && self.on_screen()? {
+            return self.close_main();
+        }
+        self.tab = Tab::Calendar;
+        self.chosen = self.today;
+        self.status.clear();
+        self.show()
     }
 
     fn show(&mut self) -> Res<()> {
@@ -710,7 +773,11 @@ impl App {
             Event::ClientMessage(e) => {
                 if e.type_ == self.x.a._RUZTPI_CLOCK {
                     // Another start of rclock asks for the window.
-                    self.show()?;
+                    if e.data.as_data32()[0] == ASK_CALENDAR {
+                        self.toggle_calendar()?;
+                    } else {
+                        self.show()?;
+                    }
                 } else if e.type_ == self.x.a.WM_PROTOCOLS
                     && e.data.as_data32()[0] == self.x.a.WM_DELETE_WINDOW
                 {
@@ -840,6 +907,7 @@ fn type_into(f: &mut Form, symbol: u32, control: bool) {
 const HELP: &str = "Ruztpi Clock: jam, kalender, dan alarm
 
 Pemakaian: rclock [PILIHAN]
+  --calendar     buka kalender; panggil lagi untuk menutupnya
   --background   mulai tanpa jendela, hanya menjaga alarm
   --version      tampilkan versi
   --help         tampilkan bantuan ini
@@ -848,9 +916,11 @@ Alarm disimpan di ~/.config/rclock/alarms.";
 
 fn main() {
     let mut background = false;
+    let mut calendar = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--background" => background = true,
+            "--calendar" => calendar = true,
             "--version" => return println!("rclock {}", env!("CARGO_PKG_VERSION")),
             "--help" | "-h" => return println!("{HELP}"),
             other => {
@@ -859,23 +929,28 @@ fn main() {
             }
         }
     }
-    if let Err(e) = start(background) {
+    if let Err(e) = start(background, calendar) {
         eprintln!("rclock: {e}");
         std::process::exit(1);
     }
 }
 
-fn start(background: bool) -> Res<()> {
+fn start(background: bool, calendar: bool) -> Res<()> {
     let x = X::open()?;
     // One instance per display, so that an alarm rings only once.
     let owner = x.conn.get_selection_owner(x.a._RUZTPI_CLOCK)?.reply()?.owner;
     if owner != x11rb::NONE {
-        if !background {
-            let ask = ClientMessageEvent::new(32, owner, x.a._RUZTPI_CLOCK, [0u32; 5]);
+        if !background || calendar {
+            let what = if calendar { ASK_CALENDAR } else { ASK_SHOW };
+            let ask = ClientMessageEvent::new(32, owner, x.a._RUZTPI_CLOCK, [what, 0, 0, 0, 0]);
             x.conn.send_event(false, owner, EventMask::NO_EVENT, ask)?;
             x.conn.get_input_focus()?.reply()?;
         }
         return Ok(());
     }
-    App::new(x, !background)?.run()
+    let mut app = App::new(x, !background || calendar)?;
+    if calendar {
+        app.tab = Tab::Calendar;
+    }
+    app.run()
 }
